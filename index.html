@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Video-Galerie und Schnitt</title>
+  <style>
+    body { max-width: 900px; margin: 40px auto; padding: 0 16px; font: 16px Arial, sans-serif; color: #222; }
+    button, input { padding: 10px; margin: 4px; }
+    #gallery { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+    #gallery button.active { background: #dcecff; }
+    video { display: block; width: min(100%, 720px); margin: 16px 0; background: #111; }
+    #status { min-height: 1.5em; }
+  </style>
+</head>
+<body>
+  <h1>Meine Video-Galerie</h1>
+  <input id="upload" type="file" accept="video/*" multiple>
+  <div id="gallery"></div>
+
+  <video id="preview" controls></video>
+
+  <label>Von (Sekunden):
+    <input id="start" type="number" min="0" step="0.1" value="0">
+  </label>
+  <label>Bis (Sekunden):
+    <input id="end" type="number" min="0" step="0.1" value="0">
+  </label>
+  <button id="cut" disabled>Ausschnitt schneiden und herunterladen</button>
+  <p id="status">Lade ein oder mehrere Videos hoch.</p>
+
+  <script type="module">
+    import { FFmpeg } from "https://unpkg.com/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js";
+    import { toBlobURL } from "https://unpkg.com/@ffmpeg/util@0.12.2/dist/esm/index.js";
+
+    const ffmpeg = new FFmpeg();
+    const files = [];
+    let selectedFile = null;
+    let loaded = false;
+
+    const upload = document.querySelector("#upload");
+    const gallery = document.querySelector("#gallery");
+    const preview = document.querySelector("#preview");
+    const start = document.querySelector("#start");
+    const end = document.querySelector("#end");
+    const cut = document.querySelector("#cut");
+    const status = document.querySelector("#status");
+
+    upload.addEventListener("change", () => {
+      for (const file of upload.files) {
+        if (file.type.startsWith("video/")) files.push(file);
+      }
+      renderGallery();
+      upload.value = "";
+    });
+
+    function renderGallery() {
+      gallery.replaceChildren();
+
+      files.forEach((file) => {
+        const button = document.createElement("button");
+        button.textContent = file.name;
+        button.classList.toggle("active", file === selectedFile);
+        button.addEventListener("click", () => selectVideo(file));
+        gallery.append(button);
+      });
+    }
+
+    function selectVideo(file) {
+      selectedFile = file;
+      preview.src = URL.createObjectURL(file);
+      cut.disabled = false;
+      renderGallery();
+    }
+
+    preview.addEventListener("loadedmetadata", () => {
+      end.value = preview.duration.toFixed(1);
+    });
+
+    cut.addEventListener("click", async () => {
+      const from = Number(start.value);
+      const to = Number(end.value);
+
+      if (!selectedFile || !Number.isFinite(from) || !Number.isFinite(to) ||
+          from < 0 || to <= from || to > preview.duration) {
+        status.textContent = "Bitte gültige Start- und Endzeiten eingeben.";
+        return;
+      }
+
+      cut.disabled = true;
+
+      try {
+        status.textContent = "Video-Schnitt wird vorbereitet …";
+
+        if (!loaded) {
+          const base = "https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd";
+          await ffmpeg.load({
+            coreURL: await toBlobURL(`${base}/ffmpeg-core.js`, "text/javascript"),
+            wasmURL: await toBlobURL(`${base}/ffmpeg-core.wasm`, "application/wasm")
+          });
+          loaded = true;
+        }
+
+        const extension = selectedFile.name.split(".").pop()?.replace(/[^a-z0-9]/gi, "") || "video";
+        const inputName = `input.${extension}`;
+        const outputName = "ausschnitt.mp4";
+
+        await ffmpeg.writeFile(inputName, new Uint8Array(await selectedFile.arrayBuffer()));
+
+        status.textContent = "Video wird geschnitten …";
+        const result = await ffmpeg.exec([
+          "-y", "-ss", String(from), "-i", inputName,
+          "-t", String(to - from),
+          "-c:v", "libx264", "-c:a", "aac",
+          outputName
+        ]);
+
+        if (result !== 0) throw new Error("FFmpeg konnte das Video nicht verarbeiten.");
+
+        const data = await ffmpeg.readFile(outputName);
+        const url = URL.createObjectURL(new Blob([data], { type: "video/mp4" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = outputName;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+
+        status.textContent = "Fertig — der Ausschnitt wurde heruntergeladen.";
+      } catch (error) {
+        status.textContent = `Fehler: ${error.message}`;
+      } finally {
+        cut.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
